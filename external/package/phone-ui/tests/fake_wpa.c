@@ -428,10 +428,19 @@ static void link_set(bool up)
 /* phone-ui's ioctl() (UI tests link with --wrap=ioctl): wlan0's flags are this fake's,
  * the cameras' nodes fake_camera.c's, the touchscreen and Power's device ui_test.c's, the rest goes to the real one */
 UI_TEST_WRAP(ioctl);
+#ifdef NURA_PREVIEW
+/* musl declares ioctl's request as int. Preserve the 32-bit ioctl bit pattern. */
+int __wrap_ioctl(int fd, int opcode, ...)
+{
+	unsigned long request = (unsigned int)opcode;
+	va_list ap;
+	va_start(ap, opcode);
+#else
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
 	va_list ap;
 	va_start(ap, request);
+#endif
 	void *arg = va_arg(ap, void *);
 	va_end(ap);
 	struct ifreq *ifr = arg;

@@ -20,6 +20,9 @@
 
 #include <EGL/egl.h>
 #include <SDL3/SDL.h>
+#ifdef NURA_PREVIEW
+#include <unistd.h>
+#endif
 #include <dirent.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
@@ -208,6 +211,14 @@ static void shrink(const uint8_t *src, uint8_t *dst, int w, int h)
 int main(int argc, char **argv)
 {
 	float scale = 0;
+#ifdef NURA_PREVIEW
+	/* ui_test_board writes fake device nodes. Refuse accidental direct execution. */
+	if (!getuid() || access("/dev/.nura-preview", F_OK) ||
+	    access("/sys/.nura-preview", F_OK) || access("/var/lib/.nura-preview", F_OK)) {
+		fprintf(stderr, "Run the unprivileged ports/nura/run.sh launcher.\n");
+		return EXIT_FAILURE;
+	}
+#endif
 	const char *open = NULL;
 	for (int i = 1; i + 1 < argc; i += 2) {
 		if (strcmp(argv[i], "--scale") == 0)
@@ -221,7 +232,14 @@ int main(int argc, char **argv)
 	SDL_SetHint(SDL_HINT_APP_ID, "pinephone-sim");
 	/* Wayland first (SDL prefers it only with some protocols): through XWayland, a scaled
 	 * screen's compositor stretches the window, blurred */
+#ifdef NURA_PREVIEW
+	SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland");
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+	SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_PREFER_LIBDECOR, "0");
+#else
 	SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+#endif
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
 		fprintf(stderr, "sim: %s\n", SDL_GetError());
 		return EXIT_FAILURE;
@@ -239,7 +257,11 @@ int main(int argc, char **argv)
 	 * floating (they size resizable ones); Ctrl+= and Ctrl+- zoom. High density: in the
 	 * screen's pixels, not its scaled ones */
 	SDL_Window *win = SDL_CreateWindow("PinePhone", (int)(WIDTH * scale + 0.5f), (int)(HEIGHT * scale + 0.5f),
-	                                   SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	                                   SDL_WINDOW_HIGH_PIXEL_DENSITY
+#ifdef NURA_PREVIEW
+	                                   | SDL_WINDOW_RESIZABLE
+#endif
+	);
 	/* Software: the sandbox has no GPU, LVGL draws in llvmpipe anyway */
 	SDL_Renderer *ren = win ? SDL_CreateRenderer(win, SDL_SOFTWARE_RENDERER) : NULL;
 	SDL_Texture *tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -257,17 +279,32 @@ int main(int argc, char **argv)
 	SDL_Texture *small = NULL;
 	uint8_t *small_pixels = NULL;
 	SDL_SetRenderLogicalPresentation(ren, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+#ifndef NURA_PREVIEW
 	SDL_StartTextInput(win);
+#endif
 
 	/* The board's sysfs, the fakes; /var/lib as the last run left it */
 	ui_test_board();
 	ui_test_start();
 	lv_display_add_event_cb(lv_display_get_default(), render_start_cb, LV_EVENT_RENDER_START, NULL);
+#ifdef NURA_PREVIEW
+	/* The preview needs neither the fake access points nor a radio. */
+	if (getenv("NURA_CAPTURE")) {
+		ui_test_settle();
+		if (open && !strcmp(open, "Menu"))
+			ui_test_tap_at(630, 1350);
+		else if (open && !ui_test_open(open))
+			return EXIT_FAILURE;
+		ui_test_settle();
+		return ui_test_screenshot("preview.png") ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+#else
 	ui_test_wifi_running();
 	ui_test_wifi_ap("Home", -48, "[WPA2-PSK-CCMP][ESS]", "password");
 	ui_test_wifi_ap("Café", -71, "[ESS]", NULL);
 	ui_test_wifi_ap("Neighbours", -84, "[WPA2-PSK-CCMP][ESS]", "secret");
 	ui_test_modem(UI_TEST_SIM_READY);
+#endif
 	if (open && strcmp(open, "Menu") == 0)
 		ui_open_menu();
 	else if (open && ui_app_find(open))
@@ -284,6 +321,11 @@ int main(int argc, char **argv)
 			switch (ev.type) {
 			case SDL_EVENT_QUIT:
 				return EXIT_SUCCESS;
+#ifdef NURA_PREVIEW
+			case SDL_EVENT_WINDOW_FOCUS_LOST:
+				lv_test_mouse_release();
+				break;
+#endif
 			case SDL_EVENT_MOUSE_MOTION:
 				lv_test_mouse_move_to((int32_t)ev.motion.x, (int32_t)ev.motion.y);
 				break;

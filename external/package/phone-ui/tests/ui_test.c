@@ -4,6 +4,9 @@
  */
 
 #define _XOPEN_SOURCE 700 /* nftw */
+#ifdef NURA_PREVIEW
+#include <asm/ioctl.h>
+#endif
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>

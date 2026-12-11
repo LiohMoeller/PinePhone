@@ -28,6 +28,9 @@
  */
 
 #define _GNU_SOURCE
+#ifdef NURA_PREVIEW
+#include <sys/syscall.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <pty.h>
@@ -1081,7 +1084,12 @@ static bool shell_start(void)
 		sigprocmask(SIG_SETMASK, &none, NULL);
 		for (int s = 1; s < NSIG; s++)
 			signal(s, SIG_DFL);
+#ifdef NURA_PREVIEW
+		if (syscall(SYS_close_range, 3, ~0U, 0) < 0)
+			_exit(126);
+#else
 		close_range(3, ~0U, 0);
+#endif
 		if (chdir(home) < 0 && chdir("/") < 0)
 			_exit(126);
 		execle(shell, arg0, (char *)NULL, envp);
