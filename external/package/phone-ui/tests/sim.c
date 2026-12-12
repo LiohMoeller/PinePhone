@@ -39,6 +39,28 @@
 #define SCROLL_PX 120 /* a wheel notch */
 #define PANEL_H_MM 136.0f /* the panel's height, as its driver gives it (panel-sitronix-st7703.c) */
 
+#ifdef NURA_PREVIEW
+#include "nura_view.h"
+static bool map_event(SDL_Window *win, SDL_Renderer *ren, SDL_Event *e)
+{
+	float *x, *y;
+	switch (e->type) {
+	case SDL_EVENT_MOUSE_MOTION: x=&e->motion.x; y=&e->motion.y; break;
+	case SDL_EVENT_MOUSE_BUTTON_DOWN:
+	case SDL_EVENT_MOUSE_BUTTON_UP: x=&e->button.x; y=&e->button.y; break;
+	case SDL_EVENT_MOUSE_WHEEL: x=&e->wheel.mouse_x; y=&e->wheel.mouse_y; break;
+	default: return true;
+	}
+	int ow,oh,ww,wh;
+	if (!SDL_GetRenderOutputSize(ren,&ow,&oh) || !SDL_GetWindowSize(win,&ww,&wh) || ww<1 || wh<1 || oh<2 || ow<1) {
+		lv_test_mouse_release();
+		return false;
+	}
+	bool inside = phone_point(phone_view(ow,oh),ow,oh,ww,wh,x,y);
+	return inside || e->type==SDL_EVENT_MOUSE_BUTTON_UP || e->type==SDL_EVENT_MOUSE_MOTION;
+}
+#endif
+
 static bool rendered;
 
 static void render_start_cb(lv_event_t *e)
@@ -270,6 +292,13 @@ int main(int argc, char **argv)
 		fprintf(stderr, "sim: %s\n", SDL_GetError());
 		return EXIT_FAILURE;
 	}
+#ifdef NURA_PREVIEW
+	if (getenv("NURA_FRAME_TEST") && !strcmp(SDL_GetCurrentVideoDriver(), "dummy")) {
+		int w,h;
+		if (sscanf(getenv("NURA_FRAME_TEST"), "%dx%d", &w, &h)==2 && w>0 && h>0)
+			SDL_SetWindowSize(win,w,h);
+	}
+#endif
 	int px_w, px_h;
 	SDL_GetWindowSizeInPixels(win, &px_w, &px_h);
 	printf("sim: %dx%d pixels on %s (%s), %s\n", px_w, px_h, SDL_GetDisplayName(SDL_GetDisplayForWindow(win)),
@@ -278,8 +307,10 @@ int main(int argc, char **argv)
 	/* Smaller: the display shrunk to the window's pixels, drawn as they are */
 	SDL_Texture *small = NULL;
 	uint8_t *small_pixels = NULL;
+#ifdef NURA_PREVIEW
+	SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+#else
 	SDL_SetRenderLogicalPresentation(ren, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-#ifndef NURA_PREVIEW
 	SDL_StartTextInput(win);
 #endif
 
@@ -317,7 +348,11 @@ int main(int argc, char **argv)
 	for (;;) {
 		SDL_Event ev;
 		while (SDL_PollEvent(&ev)) {
-			SDL_ConvertEventToRenderCoordinates(ren, &ev); /* the display's pixels */
+#ifdef NURA_PREVIEW
+			if (!map_event(win, ren, &ev)) continue;
+#else
+			SDL_ConvertEventToRenderCoordinates(ren, &ev);
+#endif
 			switch (ev.type) {
 			case SDL_EVENT_QUIT:
 				return EXIT_SUCCESS;
@@ -401,14 +436,38 @@ int main(int argc, char **argv)
 			const uint8_t *pixels = ui_test_pixels();
 			EGLDisplay lv_dpy = eglGetCurrentDisplay();
 			EGLContext lv_ctx = eglGetCurrentContext();
-			SDL_GL_MakeCurrent(win, NULL);
+#ifdef NURA_PREVIEW
+			if (strcmp(SDL_GetCurrentVideoDriver(), "dummy") != 0)
+#endif
+				SDL_GL_MakeCurrent(win, NULL);
 			/* the window's pixels the display covers (letterboxed) */
 			int w, h;
+#ifdef NURA_PREVIEW
+			if (!SDL_GetRenderOutputSize(ren, &w, &h) || w<1 || h<2) {
+				if (lv_ctx != EGL_NO_CONTEXT)
+					eglMakeCurrent(lv_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, lv_ctx);
+				SDL_Delay(FRAME_MS);
+				continue;
+			}
+			PhoneView v = phone_view(w,h);
+			static int last_w, last_h;
+			if (w != last_w || h != last_h) {
+				int ww=0, wh=0;
+				SDL_GetWindowSize(win, &ww, &wh);
+				fprintf(stderr, "Nura 0.2: window=%dx%d output=%dx%d view=%dx%d+%d+%d\n",
+				        ww, wh, w, h, v.w, v.h, v.x, v.y);
+				last_w=w; last_h=h;
+			}
+			SDL_FRect dst = {v.x, v.y, v.w, v.h};
+			w=v.w; h=v.h;
+			SDL_SetRenderDrawColor(ren,0,0,0,255);
+#else
 			SDL_GetCurrentRenderOutputSize(ren, &w, &h);
 			if ((int64_t)w * HEIGHT > (int64_t)h * WIDTH)
 				w = h * WIDTH / HEIGHT;
 			else
 				h = w * HEIGHT / WIDTH;
+#endif
 			SDL_RenderClear(ren);
 			if (w > 0 && h > 0 && w < WIDTH) {
 				if (!small || small->w != w || small->h != h) {
@@ -420,11 +479,35 @@ int main(int argc, char **argv)
 				}
 				shrink(pixels, small_pixels, w, h);
 				SDL_UpdateTexture(small, NULL, small_pixels, w * 4);
+#ifdef NURA_PREVIEW
+				SDL_RenderTexture(ren, small, NULL, &dst);
+#else
 				SDL_RenderTexture(ren, small, NULL, NULL);
+#endif
 			} else {
+#ifdef NURA_PREVIEW
+				/* Flip the source rows before scaling. Avoid the rotated software blit. */
+				void *base;
+				int pitch;
+				if (!SDL_LockTexture(tex, NULL, &base, &pitch)) {
+					fprintf(stderr, "texture: %s\n", SDL_GetError());
+					return EXIT_FAILURE;
+				}
+				for (int y=0; y<HEIGHT; y++)
+					memcpy((uint8_t *)base + y*pitch, pixels + (HEIGHT-1-y)*WIDTH*4, WIDTH*4);
+				SDL_UnlockTexture(tex);
+				SDL_RenderTexture(ren, tex, NULL, &dst);
+#else
 				SDL_UpdateTexture(tex, NULL, pixels, WIDTH * 4);
 				SDL_RenderTextureRotated(ren, tex, NULL, NULL, 0, NULL, SDL_FLIP_VERTICAL); /* bottom-up */
+#endif
 			}
+#ifdef NURA_PREVIEW
+			if (getenv("NURA_FRAME_TEST")) {
+				SDL_Surface *frame = SDL_RenderReadPixels(ren,NULL);
+				return frame && SDL_SaveBMP(frame,"frame.bmp") ? 0 : 1;
+			}
+#endif
 			SDL_RenderPresent(ren);
 			if (lv_ctx != EGL_NO_CONTEXT)
 				eglMakeCurrent(lv_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, lv_ctx);

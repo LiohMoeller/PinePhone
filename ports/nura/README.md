@@ -1,4 +1,4 @@
-# PinePhone UI · Nura / Catacomb preview 0.1
+# PinePhone UI · Nura / Catacomb preview 0.2
 
 This is a native musl/SDL3 Wayland client for the existing Catacomb session.
 It uses the original LVGL home screen, keyboard, menu and built-in apps in a
@@ -52,3 +52,13 @@ Real Wayland presentation, gestures, resource use and touch still require
 a device test. Captures use NURA_CAPTURE=1 in a disposable test sandbox only.
 The entry point refuses to write simulated device nodes without the launcher's
 three markers. Keep the sandbox even when testing.
+
+## Preview 0.2
+
+The Nura software renderer flips rows before scaling and uses one explicit
+2:1 portrait viewport (height:width) for presentation and pointer mapping.
+On a resize the terminal prints window, output and destination dimensions.
+Run the geometry test from the repository root with
+`cc ports/nura/test-view.c -o /tmp/test-view && /tmp/test-view`.
+The ARM64 frame test uses SDL's dummy driver with NURA_FRAME_TEST=1080x2080
+in the isolated test environment and reads back the rendered output.
